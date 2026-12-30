@@ -1,18 +1,23 @@
 package ovh.dep.pam.ui.settings
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
@@ -20,6 +25,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +36,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import ovh.dep.pam.R
+import ovh.dep.pam.data.PairedDeviceRepository
+import ovh.dep.pam.service.WifiFilterPolicy
+import ovh.dep.pam.service.WifiStateHelper
+import ovh.dep.pam.service.WifiTriggerMonitor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,6 +78,37 @@ fun SettingsScreen(
         var startMinute by remember { mutableStateOf(prefs.timerStartMinute) }
         var stopHour by remember { mutableStateOf(prefs.timerStopHour) }
         var stopMinute by remember { mutableStateOf(prefs.timerStopMinute) }
+        var wifiFilterEnabled by remember { mutableStateOf(prefs.wifiFilterEnabled) }
+        var allowedSsids by remember { mutableStateOf(prefs.allowedWifiSsids.sorted()) }
+        var hasFineLocation by remember { mutableStateOf(WifiStateHelper.hasFineLocationPermission(context)) }
+        var hasBgLocation by remember { mutableStateOf(WifiStateHelper.hasBackgroundLocationPermission(context)) }
+        var showAddSsidDialog by remember { mutableStateOf(false) }
+        var manualSsidInput by remember { mutableStateOf("") }
+        var wifiStatusHint by remember { mutableStateOf<String?>(null) }
+
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    hasFineLocation = WifiStateHelper.hasFineLocationPermission(context)
+                    hasBgLocation = WifiStateHelper.hasBackgroundLocationPermission(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        val locationPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestMultiplePermissions()
+        ) {
+            hasFineLocation = WifiStateHelper.hasFineLocationPermission(context)
+            hasBgLocation = WifiStateHelper.hasBackgroundLocationPermission(context)
+            if (hasFineLocation) {
+                wifiStatusHint = null
+                notifyWifiFilterChanged(context)
+            }
+        }
+
         val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
         val isIgnoringBatteryOpt = remember { powerManager.isIgnoringBatteryOptimizations(context.packageName) }
 
@@ -171,6 +218,220 @@ fun SettingsScreen(
                         }
                     )
                 }
+            }
+
+            HorizontalDivider()
+
+            SwitchSettingsItem(
+                icon = Icons.Filled.Wifi,
+                title = stringResource(R.string.settings_wifi_filter_title),
+                subtitle = stringResource(R.string.settings_wifi_filter_desc),
+                checked = wifiFilterEnabled,
+                onCheckedChange = { enabled ->
+                    wifiFilterEnabled = enabled
+                    prefs.wifiFilterEnabled = enabled
+                    wifiStatusHint = null
+                    notifyWifiFilterChanged(context)
+                    if (enabled && !hasFineLocation) {
+                        locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    }
+                }
+            )
+
+            if (wifiFilterEnabled) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 56.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!hasFineLocation) {
+                        Text(
+                            text = stringResource(R.string.settings_wifi_location_required),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        TextButton(
+                            onClick = {
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+                        ) {
+                            Text(stringResource(R.string.grant_permission))
+                        }
+                    } else if (!hasBgLocation && allowedSsids.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.settings_wifi_bg_location_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        TextButton(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                context.startActivity(intent)
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+                        ) {
+                            Text(stringResource(R.string.open_settings))
+                        }
+                    }
+
+                    if (allowedSsids.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.settings_wifi_empty_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        allowedSsids.forEach { ssid ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Wifi,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = ssid,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val updated = allowedSsids.filterNot { it == ssid }.toSet()
+                                            prefs.allowedWifiSsids = updated
+                                            allowedSsids = updated.sorted()
+                                            notifyWifiFilterChanged(context)
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.delete),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    wifiStatusHint?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val unavailableMsg = stringResource(R.string.settings_wifi_current_unavailable)
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (!hasFineLocation) {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                    return@OutlinedButton
+                                }
+                                val currentSsid = WifiStateHelper.getCurrentWifiState(context).ssid
+                                if (currentSsid != null) {
+                                    val updated = (allowedSsids + currentSsid).toSet()
+                                    prefs.allowedWifiSsids = updated
+                                    allowedSsids = updated.sorted()
+                                    wifiStatusHint = null
+                                    notifyWifiFilterChanged(context)
+                                } else {
+                                    wifiStatusHint = unavailableMsg
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_wifi_add_current),
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                manualSsidInput = ""
+                                wifiStatusHint = null
+                                showAddSsidDialog = true
+                            }
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_wifi_add_manual),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showAddSsidDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAddSsidDialog = false },
+                    title = { Text(stringResource(R.string.settings_wifi_manual_dialog_title)) },
+                    text = {
+                        OutlinedTextField(
+                            value = manualSsidInput,
+                            onValueChange = { manualSsidInput = it },
+                            singleLine = true,
+                            placeholder = { Text(stringResource(R.string.settings_wifi_manual_dialog_hint)) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val normalized = WifiFilterPolicy.normalizeSsid(manualSsidInput)
+                                if (normalized != null) {
+                                    val updated = (allowedSsids + normalized).toSet()
+                                    prefs.allowedWifiSsids = updated
+                                    allowedSsids = updated.sorted()
+                                    notifyWifiFilterChanged(context)
+                                }
+                                showAddSsidDialog = false
+                            }
+                        ) {
+                            Text(stringResource(R.string.settings_wifi_add_btn))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showAddSsidDialog = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    }
+                )
             }
 
             HorizontalDivider()
@@ -298,6 +559,14 @@ private fun SwitchSettingsItem(
             checked = checked,
             onCheckedChange = onCheckedChange
         )
+    }
+}
+
+private fun notifyWifiFilterChanged(context: Context) {
+    val appContext = context.applicationContext
+    CoroutineScope(Dispatchers.IO).launch {
+        val hasDevices = PairedDeviceRepository(appContext).getAll().isNotEmpty()
+        WifiTriggerMonitor.evaluateAndSyncService(appContext, hasPairedDevices = hasDevices)
     }
 }
 

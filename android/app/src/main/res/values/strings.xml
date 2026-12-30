@@ -128,4 +128,17 @@
     <string name="settings_battery_title">Работа в фоне и батарея</string>
     <string name="settings_battery_unrestricted">Ограничения энергосбережения отключены — стабильный фон</string>
     <string name="settings_battery_restricted">Рекомендуется выбрать «Без ограничений» в настройках батареи для стабильного автозапуска и переподключения</string>
+    <string name="service_waiting_wifi">Ожидание доверенного Wi-Fi</string>
+    <string name="service_waiting_wifi_desc">Сервис остановился и запустится при подключении к разрешённому Wi-Fi</string>
+    <string name="settings_wifi_filter_title">Фильтр Wi-Fi</string>
+    <string name="settings_wifi_filter_desc">Запускать сервис только в разрешённых сетях Wi-Fi и останавливать при отключении</string>
+    <string name="settings_wifi_location_required">Для определения имени сети Wi-Fi (SSID) требуется разрешение на геолокацию</string>
+    <string name="settings_wifi_bg_location_hint">Для надёжного определения SSID в фоне выберите «Разрешить в любом режиме» в настройках геолокации приложения</string>
+    <string name="settings_wifi_empty_hint">Список пуст — разрешена любая сеть Wi-Fi (при отключении от Wi-Fi сервис остановится)</string>
+    <string name="settings_wifi_add_current">Добавить текущий</string>
+    <string name="settings_wifi_add_manual">Ввести вручную</string>
+    <string name="settings_wifi_current_unavailable">Не удалось определить текущий SSID Wi-Fi. Убедитесь, что Wi-Fi подключён и геолокация включена.</string>
+    <string name="settings_wifi_manual_dialog_title">Добавить сеть Wi-Fi</string>
+    <string name="settings_wifi_manual_dialog_hint">Имя сети (SSID)</string>
+    <string name="settings_wifi_add_btn">Добавить</string>
 </resources>

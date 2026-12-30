@@ -72,6 +72,12 @@ class BootReceiver : BroadcastReceiver() {
                     onMinute = prefs.timerStopMinute
                 )
 
+                if (prefs.wifiFilterEnabled && prefs.autoStartOnBoot && devices.isNotEmpty() &&
+                    (prefs.serviceEnabled || prefs.enableServiceTimer)
+                ) {
+                    WifiTriggerMonitor.syncRegistration(appContext, hasPairedDevices = true)
+                }
+
                 if (!shouldStart) {
                     Log.i(TAG, "Skipping autostart on $action (autoStart=${prefs.autoStartOnBoot}, enabled=${prefs.serviceEnabled}, devices=${devices.size})")
                     return@launch
@@ -79,6 +85,12 @@ class BootReceiver : BroadcastReceiver() {
 
                 if (prefs.enableServiceTimer && !prefs.serviceEnabled) {
                     prefs.serviceEnabled = true
+                    WifiTriggerMonitor.syncRegistration(appContext, hasPairedDevices = true)
+                }
+
+                if (prefs.wifiFilterEnabled && !WifiTriggerMonitor.isAllowedNow(appContext)) {
+                    Log.i(TAG, "Wi-Fi filter active and current Wi-Fi is not trusted; waiting for trusted Wi-Fi")
+                    return@launch
                 }
 
                 val serviceIntent = Intent(appContext, PamBioForegroundService::class.java).apply {

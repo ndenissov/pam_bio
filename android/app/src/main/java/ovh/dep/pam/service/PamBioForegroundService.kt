@@ -48,6 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import ovh.dep.pam.MainActivity
 import ovh.dep.pam.R
 import ovh.dep.pam.crypto.KeyManager
+import ovh.dep.pam.data.AppPrefs
 import ovh.dep.pam.data.PairedDevice
 import ovh.dep.pam.data.PairedDeviceRepository
 import ovh.dep.pam.network.AuthRequestMessage
@@ -79,6 +80,7 @@ class PamBioForegroundService : Service() {
         const val ACTION_RESTART = "ovh.dep.pam.RESTART_SERVICE"
         const val ACTION_NUDGE = "ovh.dep.pam.NUDGE_SERVICE"
         const val ACTION_CLEAR_AUTH = "ovh.dep.pam.CLEAR_AUTH"
+        const val ACTION_RELOAD_WIFI_FILTER = "ovh.dep.pam.RELOAD_WIFI_FILTER"
 
         val isRunning = MutableStateFlow(false)
         val connectedDevices = MutableStateFlow<Set<String>>(emptySet())
@@ -91,6 +93,7 @@ class PamBioForegroundService : Service() {
     private lateinit var udpDiscovery: UdpDiscoveryManager
     private lateinit var keyManager: KeyManager
     private lateinit var deviceRepo: PairedDeviceRepository
+    private lateinit var appPrefs: AppPrefs
     private lateinit var connectivityManager: ConnectivityManager
     private var multicastLock: WifiManager.MulticastLock? = null
 
@@ -111,6 +114,17 @@ class PamBioForegroundService : Service() {
     @Volatile
     private var networkCallbackRegistered = false
 
+    @Volatile
+    private var wifiCallbackRegistered = false
+
+    @Volatile
+    private var networkingActive = false
+
+    @Volatile
+    private var currentWifiState = WifiConnectionState(isOnWifi = false, ssid = null)
+
+    private val activeWifiNetworks = ConcurrentHashMap.newKeySet<Network>()
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             Log.d(TAG, "Network available, nudging discovery & reconnect")
@@ -127,13 +141,85 @@ class PamBioForegroundService : Service() {
         }
     }
 
+    private val wifiNetworkCallback: ConnectivityManager.NetworkCallback by lazy {
+        createWifiNetworkCallback()
+    }
+
+    private fun createWifiNetworkCallback(): ConnectivityManager.NetworkCallback {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) {
+                    handleWifiAvailable(network)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    handleWifiCapabilitiesChanged(network, networkCapabilities)
+                }
+
+                override fun onLost(network: Network) {
+                    handleWifiLost(network)
+                }
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    handleWifiAvailable(network)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    handleWifiCapabilitiesChanged(network, networkCapabilities)
+                }
+
+                override fun onLost(network: Network) {
+                    handleWifiLost(network)
+                }
+            }
+        }
+    }
+
+    private fun handleWifiAvailable(network: Network) {
+        activeWifiNetworks.add(network)
+        val caps = try {
+            connectivityManager.getNetworkCapabilities(network)
+        } catch (_: Exception) {
+            null
+        }
+        val ssid = WifiStateHelper.extractSsidFromCapabilities(caps)
+            ?: WifiStateHelper.readFallbackWifiSsid(this)
+        currentWifiState = WifiConnectionState(isOnWifi = true, ssid = ssid)
+        Log.d(TAG, "Wi-Fi available (ssid=${ssid ?: "<unknown>"})")
+        evaluateWifiFilter(nudgeIfAllowed = true)
+    }
+
+    private fun handleWifiCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+        activeWifiNetworks.add(network)
+        val ssid = WifiStateHelper.extractSsidFromCapabilities(networkCapabilities)
+            ?: WifiStateHelper.readFallbackWifiSsid(this)
+        currentWifiState = WifiConnectionState(isOnWifi = true, ssid = ssid)
+        Log.d(TAG, "Wi-Fi capabilities changed (ssid=${ssid ?: "<unknown>"})")
+        evaluateWifiFilter(nudgeIfAllowed = false)
+    }
+
+    private fun handleWifiLost(network: Network) {
+        activeWifiNetworks.remove(network)
+        currentWifiState = if (activeWifiNetworks.isEmpty()) {
+            WifiConnectionState(isOnWifi = false, ssid = null)
+        } else {
+            WifiStateHelper.getCurrentWifiState(this)
+        }
+        Log.d(TAG, "Wi-Fi lost (remaining=${activeWifiNetworks.size}, isOnWifi=${currentWifiState.isOnWifi})")
+        evaluateWifiFilter(nudgeIfAllowed = false)
+    }
+
     override fun onCreate() {
         super.onCreate()
         keyManager = KeyManager(this)
         deviceRepo = PairedDeviceRepository(this)
+        appPrefs = AppPrefs(this)
         nsdManager = NsdDiscoveryManager(this)
         udpDiscovery = UdpDiscoveryManager()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        currentWifiState = WifiStateHelper.getCurrentWifiState(this)
 
         val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         multicastLock = wifiManager?.createMulticastLock("PamBio:MulticastLock")?.apply {
@@ -142,6 +228,7 @@ class PamBioForegroundService : Service() {
 
         createNotificationChannel()
         registerNetworkCallback()
+        registerWifiNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -163,14 +250,39 @@ class PamBioForegroundService : Service() {
                 updateNotification(currentNotificationText ?: statusNotificationText(), force = true)
                 return START_STICKY
             }
+            ACTION_RELOAD_WIFI_FILTER -> {
+                if (!isRunning.value) {
+                    return START_NOT_STICKY
+                }
+                refreshWifiState()
+                if (!isNetworkingAllowedByWifiFilter()) {
+                    stopForWifiFilter()
+                    return START_NOT_STICKY
+                }
+                if (!networkingActive) {
+                    startNetworking()
+                    updateNotification(statusNotificationText(), force = true)
+                }
+                return START_STICKY
+            }
             ACTION_RESTART -> {
                 ensureForegroundStarted()
+                refreshWifiState()
+                if (!isNetworkingAllowedByWifiFilter()) {
+                    stopForWifiFilter()
+                    return START_NOT_STICKY
+                }
                 performRestart()
                 return START_STICKY
             }
             ACTION_NUDGE -> {
-                if (!isRunning.value) {
-                    ensureForegroundStarted()
+                ensureForegroundStarted()
+                refreshWifiState()
+                if (!isNetworkingAllowedByWifiFilter()) {
+                    stopForWifiFilter()
+                    return START_NOT_STICKY
+                }
+                if (!networkingActive) {
                     startNetworking()
                 } else {
                     nudgeAll(restartMdns = disconnectedDeviceCount() > 0, resetBackoff = true)
@@ -181,7 +293,12 @@ class PamBioForegroundService : Service() {
 
         // ACTION_START or null (START_STICKY restart by Android)
         ensureForegroundStarted()
-        if (isRunning.value && deviceWatcherJob?.isActive == true) {
+        refreshWifiState()
+        if (!isNetworkingAllowedByWifiFilter()) {
+            stopForWifiFilter()
+            return START_NOT_STICKY
+        }
+        if (networkingActive && deviceWatcherJob?.isActive == true) {
             nudgeAll(restartMdns = false, resetBackoff = true)
         } else {
             startNetworking()
@@ -210,7 +327,55 @@ class PamBioForegroundService : Service() {
         }
     }
 
+    private fun refreshWifiState() {
+        val probed = WifiStateHelper.getCurrentWifiState(this)
+        currentWifiState = if (
+            probed.isOnWifi &&
+            probed.ssid == null &&
+            currentWifiState.isOnWifi &&
+            currentWifiState.ssid != null
+        ) {
+            currentWifiState
+        } else {
+            probed
+        }
+    }
+
+    private fun isNetworkingAllowedByWifiFilter(): Boolean {
+        return WifiFilterPolicy.shouldRunNetworking(
+            filterEnabled = appPrefs.wifiFilterEnabled,
+            allowedSsids = appPrefs.allowedWifiSsids,
+            isOnWifi = currentWifiState.isOnWifi,
+            currentSsid = currentWifiState.ssid
+        )
+    }
+
+    private fun stopForWifiFilter() {
+        Log.i(TAG, "Stopping service due to Wi-Fi filter (onWifi=${currentWifiState.isOnWifi}, ssid=${currentWifiState.ssid ?: "<unknown>"})")
+        WifiTriggerMonitor.syncRegistration(this, hasPairedDevices = true)
+        stopNetworking()
+        isRunning.value = false
+        foregroundStarted = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun evaluateWifiFilter(nudgeIfAllowed: Boolean) {
+        if (!isRunning.value) return
+        if (isNetworkingAllowedByWifiFilter()) {
+            if (!networkingActive) {
+                startNetworking()
+                updateNotification(statusNotificationText(), force = true)
+            } else if (nudgeIfAllowed) {
+                nudgeAll(restartMdns = true, resetBackoff = true)
+            }
+        } else {
+            stopForWifiFilter()
+        }
+    }
+
     private fun startNetworking() {
+        networkingActive = true
         isRunning.value = true
         nsdManager.startDiscovery()
         udpDiscovery.start()
@@ -248,6 +413,7 @@ class PamBioForegroundService : Service() {
     }
 
     private fun stopNetworking() {
+        networkingActive = false
         deviceWatcherJob?.cancel()
         deviceWatcherJob = null
         discoveryObserverJob?.cancel()
@@ -286,6 +452,7 @@ class PamBioForegroundService : Service() {
 
     override fun onDestroy() {
         unregisterNetworkCallback()
+        unregisterWifiNetworkCallback()
         isRunning.value = false
         foregroundStarted = false
         stopNetworking()
@@ -492,7 +659,7 @@ class PamBioForegroundService : Service() {
     }
 
     private fun nudgeAll(restartMdns: Boolean, resetBackoff: Boolean) {
-        if (!isRunning.value) return
+        if (!isRunning.value || !networkingActive) return
         if (restartMdns) {
             nsdManager.restartDiscovery()
         } else {
@@ -526,7 +693,7 @@ class PamBioForegroundService : Service() {
     private fun updateMulticastLock() {
         val lock = multicastLock ?: return
         try {
-            val needLock = isRunning.value && disconnectedDeviceCount() > 0
+            val needLock = isRunning.value && networkingActive && disconnectedDeviceCount() > 0
             if (needLock && !lock.isHeld) {
                 lock.acquire()
                 Log.d(TAG, "Acquired Wi-Fi multicast lock")
@@ -568,6 +735,29 @@ class PamBioForegroundService : Service() {
         } catch (_: Exception) {
         }
         networkCallbackRegistered = false
+    }
+
+    private fun registerWifiNetworkCallback() {
+        if (wifiCallbackRegistered) return
+        try {
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            connectivityManager.registerNetworkCallback(req, wifiNetworkCallback)
+            wifiCallbackRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register Wi-Fi network callback: ${e.message}")
+        }
+    }
+
+    private fun unregisterWifiNetworkCallback() {
+        if (!wifiCallbackRegistered) return
+        try {
+            connectivityManager.unregisterNetworkCallback(wifiNetworkCallback)
+        } catch (_: Exception) {
+        }
+        activeWifiNetworks.clear()
+        wifiCallbackRegistered = false
     }
 
     // ── Auth request handling ──────────────────────────────

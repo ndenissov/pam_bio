@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!-- Location (Wi-Fi SSID filtering) -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
     <!-- Foreground service & boot autostart -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -86,6 +91,11 @@
         <!-- Receiver for scheduling service start/stop -->
         <receiver
             android:name=".service.ScheduleReceiver"
+            android:exported="false" />
+
+        <!-- Receiver for starting service when connecting to a trusted Wi-Fi -->
+        <receiver
+            android:name=".service.WifiTriggerReceiver"
             android:exported="false" />
 
     </application>

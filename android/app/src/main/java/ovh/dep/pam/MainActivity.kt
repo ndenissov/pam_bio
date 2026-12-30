@@ -61,6 +61,7 @@ import android.security.keystore.KeyProperties
 import ovh.dep.pam.data.AppPrefs
 import ovh.dep.pam.data.PairedDeviceRepository
 import ovh.dep.pam.service.PamBioForegroundService
+import ovh.dep.pam.service.WifiTriggerMonitor
 import ovh.dep.pam.ui.about.AboutScreen
 import ovh.dep.pam.ui.home.HomeScreen
 import ovh.dep.pam.ui.history.HistoryScreen
@@ -147,25 +148,12 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         val prefs = AppPrefs(this)
         if (!prefs.serviceEnabled) return
-        if (PamBioForegroundService.isRunning.value) {
-            val intent = Intent(this, PamBioForegroundService::class.java).apply {
-                action = PamBioForegroundService.ACTION_NUDGE
-                setPackage(packageName)
-            }
-            try {
-                startService(intent)
-            } catch (_: Exception) {
-            }
-        } else {
-            lifecycleScope.launch {
-                val pairedDevices = PairedDeviceRepository(this@MainActivity).getAll()
-                if (pairedDevices.isNotEmpty() && prefs.serviceEnabled && !PamBioForegroundService.isRunning.value) {
-                    val intent = Intent(this@MainActivity, PamBioForegroundService::class.java).apply {
-                        action = PamBioForegroundService.ACTION_START
-                        setPackage(packageName)
-                    }
-                    ContextCompat.startForegroundService(this@MainActivity, intent)
-                }
+        lifecycleScope.launch {
+            val pairedDevices = PairedDeviceRepository(this@MainActivity).getAll()
+            if (pairedDevices.isNotEmpty() && prefs.serviceEnabled) {
+                WifiTriggerMonitor.evaluateAndSyncService(this@MainActivity, hasPairedDevices = true)
+            } else {
+                WifiTriggerMonitor.unregister(this@MainActivity)
             }
         }
     }
@@ -185,19 +173,10 @@ class MainActivity : AppCompatActivity() {
 
             val pairedDevices = PairedDeviceRepository(this@MainActivity).getAll()
             if (pairedDevices.isNotEmpty()) {
-                if (prefs.serviceEnabled) {
-                    val serviceIntent = android.content.Intent(this@MainActivity, PamBioForegroundService::class.java).apply {
-                        action = if (PamBioForegroundService.isRunning.value) {
-                            PamBioForegroundService.ACTION_NUDGE
-                        } else {
-                            PamBioForegroundService.ACTION_START
-                        }
-                        setPackage(packageName)
-                    }
-                    ContextCompat.startForegroundService(this@MainActivity, serviceIntent)
-                }
+                WifiTriggerMonitor.evaluateAndSyncService(this@MainActivity, hasPairedDevices = true)
                 setAppContent(requireAuth = true)
             } else {
+                WifiTriggerMonitor.unregister(this@MainActivity)
                 setAppContent(requireAuth = false)
             }
         }
