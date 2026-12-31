@@ -51,6 +51,10 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean("disable_screenshots", false)
         set(value) = prefs.edit().putBoolean("disable_screenshots", value).apply()
 
+    var hideAuthOverlay: Boolean
+        get() = prefs.getBoolean("hide_auth_overlay", false)
+        set(value) = prefs.edit().putBoolean("hide_auth_overlay", value).apply()
+
     var enableServiceTimer: Boolean
         get() = prefs.getBoolean("enable_service_timer", false)
         set(value) = prefs.edit().putBoolean("enable_service_timer", value).apply()

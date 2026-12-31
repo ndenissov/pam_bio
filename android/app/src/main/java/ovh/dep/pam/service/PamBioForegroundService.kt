@@ -48,6 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import ovh.dep.pam.MainActivity
 import ovh.dep.pam.R
 import ovh.dep.pam.crypto.KeyManager
+import ovh.dep.pam.data.AppPrefs
 import ovh.dep.pam.data.PairedDevice
 import ovh.dep.pam.data.PairedDeviceRepository
 import ovh.dep.pam.network.AuthRequestMessage
@@ -580,15 +581,14 @@ class PamBioForegroundService : Service() {
         Log.i(TAG, "Auth request: user=${authReq.user} service=${authReq.service}")
         BiometricAuthActivity.registerClient(authReq.nonce, client)
 
-        val intent = Intent().apply {
-            setClass(this@PamBioForegroundService, BiometricAuthActivity::class.java)
-            setPackage(packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(BiometricAuthActivity.EXTRA_NONCE, authReq.nonce)
-            putExtra(BiometricAuthActivity.EXTRA_USER, authReq.user)
-            putExtra(BiometricAuthActivity.EXTRA_SERVICE, authReq.service)
-            putExtra(BiometricAuthActivity.EXTRA_TIMESTAMP, authReq.timestamp)
-        }
+        val intent = BiometricAuthActivity.createAuthIntent(
+            context = this,
+            nonce = authReq.nonce,
+            user = authReq.user,
+            service = authReq.service,
+            timestamp = authReq.timestamp,
+            hideOverlay = AppPrefs(this).hideAuthOverlay
+        )
 
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -686,15 +686,14 @@ class PamBioForegroundService : Service() {
             .addAction(0, getString(R.string.stop), stopPending)
 
         pendingAuthRequest?.let { authReq ->
-            val authIntent = Intent().apply {
-                setClass(this@PamBioForegroundService, BiometricAuthActivity::class.java)
-                setPackage(packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(BiometricAuthActivity.EXTRA_NONCE, authReq.nonce)
-                putExtra(BiometricAuthActivity.EXTRA_USER, authReq.user)
-                putExtra(BiometricAuthActivity.EXTRA_SERVICE, authReq.service)
-                putExtra(BiometricAuthActivity.EXTRA_TIMESTAMP, authReq.timestamp)
-            }
+            val authIntent = BiometricAuthActivity.createAuthIntent(
+                context = this,
+                nonce = authReq.nonce,
+                user = authReq.user,
+                service = authReq.service,
+                timestamp = authReq.timestamp,
+                hideOverlay = AppPrefs(this).hideAuthOverlay
+            )
             val authPending = PendingIntent.getActivity(
                 this,
                 1,
