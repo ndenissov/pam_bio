@@ -4,8 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import ovh.dep.pam.data.AppPrefs
+import ovh.dep.pam.data.PairedDeviceRepository
 
 class ScheduleReceiver : BroadcastReceiver() {
     companion object {
@@ -21,6 +24,7 @@ class ScheduleReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_ALARM_START -> {
                 prefs.serviceEnabled = false
+                WifiTriggerMonitor.unregister(context)
                 if (PamBioForegroundService.isRunning.value) {
                     val serviceIntent = Intent(context, PamBioForegroundService::class.java).apply {
                         action = PamBioForegroundService.ACTION_STOP
@@ -35,14 +39,17 @@ class ScheduleReceiver : BroadcastReceiver() {
             }
             ACTION_ALARM_STOP -> {
                 prefs.serviceEnabled = true
-                val serviceIntent = Intent(context, PamBioForegroundService::class.java).apply {
-                    action = PamBioForegroundService.ACTION_START
-                    setPackage(context.packageName)
-                }
-                try {
-                    ContextCompat.startForegroundService(context, serviceIntent)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to start service on alarm: ${e.message}")
+                val pendingResult = goAsync()
+                val appContext = context.applicationContext
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val hasDevices = PairedDeviceRepository(appContext).getAll().isNotEmpty()
+                        WifiTriggerMonitor.evaluateAndSyncService(appContext, hasPairedDevices = hasDevices)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to sync service on alarm: ${e.message}")
+                    } finally {
+                        pendingResult.finish()
+                    }
                 }
             }
         }

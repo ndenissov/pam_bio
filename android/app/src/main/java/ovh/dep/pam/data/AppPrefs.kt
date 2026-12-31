@@ -3,6 +3,7 @@ package ovh.dep.pam.data
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.channels.awaitClose
+import ovh.dep.pam.service.WifiFilterPolicy
 
 class AppPrefs(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
@@ -70,6 +71,19 @@ class AppPrefs(context: Context) {
     var timerStopMinute: Int
         get() = prefs.getInt("timer_stop_minute", 0)
         set(value) = prefs.edit().putInt("timer_stop_minute", value).apply()
+
+    var wifiFilterEnabled: Boolean
+        get() = prefs.getBoolean("wifi_filter_enabled", false)
+        set(value) = prefs.edit().putBoolean("wifi_filter_enabled", value).apply()
+
+    var allowedWifiSsids: Set<String>
+        get() = WifiFilterPolicy.normalizeAllowedSsids(
+            prefs.getStringSet("allowed_wifi_ssids", emptySet()) ?: emptySet()
+        )
+        set(value) = prefs.edit().putStringSet(
+            "allowed_wifi_ssids",
+            HashSet(WifiFilterPolicy.normalizeAllowedSsids(value))
+        ).apply()
 
     fun incrementAuthCount() {
         authCount++

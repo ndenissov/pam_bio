@@ -42,9 +42,13 @@ import ovh.dep.pam.data.PairedDeviceRepository
 import ovh.dep.pam.service.PamBioForegroundService
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import ovh.dep.pam.R
 import ovh.dep.pam.data.AppPrefs
+import ovh.dep.pam.service.WifiTriggerMonitor
 import ovh.dep.pam.network.GithubRelease
 import ovh.dep.pam.network.UpdateChecker
 import ovh.dep.pam.ui.PrivacyUtils
@@ -67,6 +71,22 @@ fun HomeScreen(
     val connectedDevices by PamBioForegroundService.connectedDevices.collectAsState()
 
     val prefs = remember { AppPrefs(context) }
+    var serviceEnabled by remember { mutableStateOf(prefs.serviceEnabled) }
+    var wifiFilterEnabled by remember { mutableStateOf(prefs.wifiFilterEnabled) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                serviceEnabled = prefs.serviceEnabled
+                wifiFilterEnabled = prefs.wifiFilterEnabled
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isWaitingForWifi = !serviceRunning && serviceEnabled && wifiFilterEnabled && devices.isNotEmpty()
     val authCount by prefs.getAuthCountFlow().collectAsState(initial = prefs.authCount)
     val githubStarred by prefs.getGithubStarredFlow().collectAsState(initial = prefs.githubStarred)
     val githubClicked by prefs.getGithubClickedFlow().collectAsState(initial = prefs.githubClicked)
@@ -123,9 +143,15 @@ fun HomeScreen(
             item {
                 ServiceToggleCard(
                     isRunning = serviceRunning,
-                    onToggle = { enabled ->
-                        prefs.serviceEnabled = enabled
-                        toggleService(context, enabled)
+                    isWaitingForWifi = isWaitingForWifi,
+                    onToggle = {
+                        val nextEnabled = !(serviceRunning || isWaitingForWifi)
+                        prefs.serviceEnabled = nextEnabled
+                        serviceEnabled = nextEnabled
+                        WifiTriggerMonitor.evaluateAndSyncService(
+                            context = context,
+                            hasPairedDevices = devices.isNotEmpty()
+                        )
                     },
                     onRestart = {
                         val intent = Intent(context, PamBioForegroundService::class.java).apply {
@@ -155,7 +181,11 @@ fun HomeScreen(
                     device = device,
                     isConnected = connectedDevices.contains(device.serviceName),
                     onRemove = {
-                        scope.launch { deviceRepo.removeDevice(device.serviceName) }
+                        val remainingDevices = devices.size > 1
+                        scope.launch {
+                            deviceRepo.removeDevice(device.serviceName)
+                            WifiTriggerMonitor.syncRegistration(context, hasPairedDevices = remainingDevices)
+                        }
                     }
                 )
             }
@@ -381,15 +411,21 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ServiceToggleCard(isRunning: Boolean, onToggle: (Boolean) -> Unit, onRestart: () -> Unit) {
+private fun ServiceToggleCard(
+    isRunning: Boolean,
+    isWaitingForWifi: Boolean,
+    onToggle: () -> Unit,
+    onRestart: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isRunning)
-                MaterialTheme.colorScheme.primaryContainer
-            else
-                MaterialTheme.colorScheme.surfaceVariant
+            containerColor = when {
+                isWaitingForWifi -> MaterialTheme.colorScheme.secondaryContainer
+                isRunning -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
         )
     ) {
         Row(
@@ -400,15 +436,20 @@ private fun ServiceToggleCard(isRunning: Boolean, onToggle: (Boolean) -> Unit, o
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isRunning) stringResource(R.string.service_active) else stringResource(R.string.service_stopped),
+                    text = when {
+                        isWaitingForWifi -> stringResource(R.string.service_waiting_wifi)
+                        isRunning -> stringResource(R.string.service_active)
+                        else -> stringResource(R.string.service_stopped)
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (isRunning)
-                        stringResource(R.string.waiting_auth)
-                    else
-                        stringResource(R.string.click_to_start),
+                    text = when {
+                        isWaitingForWifi -> stringResource(R.string.service_waiting_wifi_desc)
+                        isRunning -> stringResource(R.string.waiting_auth)
+                        else -> stringResource(R.string.click_to_start)
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -423,14 +464,15 @@ private fun ServiceToggleCard(isRunning: Boolean, onToggle: (Boolean) -> Unit, o
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            IconButton(onClick = { onToggle(!isRunning) }) {
+            IconButton(onClick = onToggle) {
                 Icon(
-                    imageVector = if (isRunning) Icons.Filled.LinkOff else Icons.Filled.Link,
-                    contentDescription = if (isRunning) "Stop service" else "Start service",
-                    tint = if (isRunning)
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    else
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = if (isRunning || isWaitingForWifi) Icons.Filled.LinkOff else Icons.Filled.Link,
+                    contentDescription = if (isRunning || isWaitingForWifi) "Stop service" else "Start service",
+                    tint = when {
+                        isWaitingForWifi -> MaterialTheme.colorScheme.onSecondaryContainer
+                        isRunning -> MaterialTheme.colorScheme.onPrimaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
         }
@@ -541,15 +583,3 @@ private fun EmptyState() {
     }
 }
 
-private fun toggleService(context: Context, enable: Boolean) {
-    val intent = Intent(context, PamBioForegroundService::class.java).apply {
-        setPackage(context.packageName)
-    }
-    if (enable) {
-        intent.action = PamBioForegroundService.ACTION_START
-        androidx.core.content.ContextCompat.startForegroundService(context, intent)
-    } else {
-        intent.action = PamBioForegroundService.ACTION_STOP
-        context.startService(intent)
-    }
-}

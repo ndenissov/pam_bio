@@ -128,4 +128,17 @@
     <string name="settings_battery_title">Background &amp; Battery</string>
     <string name="settings_battery_unrestricted">Battery optimization is disabled — reliable background sync</string>
     <string name="settings_battery_restricted">Set battery usage to Unrestricted to prevent the OS from blocking boot autostart or background reconnection</string>
+    <string name="service_waiting_wifi">Waiting for trusted Wi-Fi</string>
+    <string name="service_waiting_wifi_desc">Service stopped; will auto-start on an allowed Wi-Fi network</string>
+    <string name="settings_wifi_filter_title">Wi-Fi Filter</string>
+    <string name="settings_wifi_filter_desc">Start service only on allowed Wi-Fi networks and stop when disconnected</string>
+    <string name="settings_wifi_location_required">Location permission is required by Android to read the current Wi-Fi SSID</string>
+    <string name="settings_wifi_bg_location_hint">Allow location “All the time” in app settings for reliable background SSID detection</string>
+    <string name="settings_wifi_empty_hint">Empty list allows any Wi-Fi network (stops service when Wi-Fi disconnects)</string>
+    <string name="settings_wifi_add_current">Add Current</string>
+    <string name="settings_wifi_add_manual">Add Manually</string>
+    <string name="settings_wifi_current_unavailable">Could not read current Wi-Fi SSID. Make sure Wi-Fi is connected and Location is enabled.</string>
+    <string name="settings_wifi_manual_dialog_title">Add Wi-Fi Network</string>
+    <string name="settings_wifi_manual_dialog_hint">Network name (SSID)</string>
+    <string name="settings_wifi_add_btn">Add</string>
 </resources>

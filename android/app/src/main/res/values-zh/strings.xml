@@ -129,4 +129,17 @@
     <string name="settings_battery_title">后台运行与电池优化</string>
     <string name="settings_battery_unrestricted">已关闭电池优化——后台连接稳定</string>
     <string name="settings_battery_restricted">建议将电池使用设为“无限制”，以防止系统阻止开机自启或后台重连</string>
+    <string name="service_waiting_wifi">等待可信 Wi-Fi</string>
+    <string name="service_waiting_wifi_desc">后台服务已停止，连上允许的 Wi-Fi 后将自动启动</string>
+    <string name="settings_wifi_filter_title">Wi-Fi 过滤</string>
+    <string name="settings_wifi_filter_desc">仅在连接到可信 Wi-Fi 时启动服务，断开后停止后台服务</string>
+    <string name="settings_wifi_location_required">Android 系统需要位置权限才能读取当前 Wi-Fi 名称（SSID）</string>
+    <string name="settings_wifi_bg_location_hint">请在应用设置中将位置权限设为“始终允许”，以确保后台可可靠识别 Wi-Fi</string>
+    <string name="settings_wifi_empty_hint">列表为空时允许任意 Wi-Fi（断开 Wi-Fi 后停止服务）</string>
+    <string name="settings_wifi_add_current">添加当前</string>
+    <string name="settings_wifi_add_manual">手动添加</string>
+    <string name="settings_wifi_current_unavailable">无法获取当前 Wi-Fi 名称，请确认已连接 Wi-Fi 并开启定位服务</string>
+    <string name="settings_wifi_manual_dialog_title">添加 Wi-Fi 网络</string>
+    <string name="settings_wifi_manual_dialog_hint">网络名称（SSID）</string>
+    <string name="settings_wifi_add_btn">添加</string>
 </resources>
