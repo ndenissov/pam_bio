@@ -17,6 +17,7 @@
 
 package ovh.dep.pam.ui
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
@@ -57,7 +58,10 @@ import java.util.Locale
  * Displays a BiometricPrompt and sends the result back via the service's TCP
  * connection.
  */
-class BiometricAuthActivity : AppCompatActivity() {
+open class BiometricAuthActivity : AppCompatActivity() {
+
+    protected open val hideOverlay: Boolean
+        get() = false
 
     companion object {
         private const val TAG = "BiometricAuth"
@@ -88,12 +92,33 @@ class BiometricAuthActivity : AppCompatActivity() {
         fun resolveClient(nonce: String): TcpClient? {
             return clientsByNonce.remove(nonce) ?: activeTcpClient
         }
+
+        fun createAuthIntent(
+            context: Context,
+            nonce: String,
+            user: String,
+            service: String,
+            timestamp: Long,
+            hideOverlay: Boolean
+        ): Intent {
+            return Intent().apply {
+                setClass(context, BiometricAuthPolicy.targetActivityClass(hideOverlay))
+                setPackage(context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_NONCE, nonce)
+                putExtra(EXTRA_USER, user)
+                putExtra(EXTRA_SERVICE, service)
+                putExtra(EXTRA_TIMESTAMP, timestamp)
+            }
+        }
     }
 
     private var nonce: String = ""
     private var user: String = ""
     private var serviceName: String = ""
     private var timestamp: Long = 0L
+    private var promptLaunched: Boolean = false
+    private var hasResponded: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,38 +139,61 @@ class BiometricAuthActivity : AppCompatActivity() {
         serviceName = intent.getStringExtra(EXTRA_SERVICE) ?: "unknown"
         timestamp = intent.getLongExtra(EXTRA_TIMESTAMP, System.currentTimeMillis())
 
-        setContent {
-            LinuxBiopamTheme {
-                AuthScreen(
-                    user = user,
-                    service = serviceName,
-                    timestamp = timestamp,
-                    onApprove = { showBiometricPrompt() },
-                    onDeny = { sendResponse(approved = false, method = "none") }
-                )
-            }
-        }
-        
         val prefs = ovh.dep.pam.data.AppPrefs(this)
         if (prefs.disableScreenshots) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
 
-        // Auto-trigger biometric prompt
-        showBiometricPrompt()
+        if (!hideOverlay) {
+            setContent {
+                LinuxBiopamTheme {
+                    AuthScreen(
+                        user = user,
+                        service = serviceName,
+                        timestamp = timestamp,
+                        onApprove = { showBiometricPrompt() },
+                        onDeny = { sendResponse(approved = false, method = "none") }
+                    )
+                }
+            }
+
+            // Auto-trigger biometric prompt
+            showBiometricPrompt()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        maybeLaunchPromptOnFocus()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            maybeLaunchPromptOnFocus()
+        }
+    }
+
+    private fun maybeLaunchPromptOnFocus() {
+        if (hideOverlay && hasWindowFocus() && !promptLaunched && !hasResponded) {
+            promptLaunched = true
+            showBiometricPrompt()
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        // Tell the service to clear the pending request from its notification
-        val intent = Intent(this, ovh.dep.pam.service.PamBioForegroundService::class.java).apply {
-            action = ovh.dep.pam.service.PamBioForegroundService.ACTION_CLEAR_AUTH
-            setPackage(packageName)
-        }
-        try {
-            startService(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to clear pending auth notification", e)
+        if (!hideOverlay || hasResponded) {
+            // Tell the service to clear the pending request from its notification
+            val intent = Intent(this, ovh.dep.pam.service.PamBioForegroundService::class.java).apply {
+                action = ovh.dep.pam.service.PamBioForegroundService.ACTION_CLEAR_AUTH
+                setPackage(packageName)
+            }
+            try {
+                startService(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to clear pending auth notification", e)
+            }
         }
     }
 
@@ -177,10 +225,19 @@ class BiometricAuthActivity : AppCompatActivity() {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     Log.w(TAG, "Biometric error $errorCode: $errString")
-                    // Do not close the activity on CANCELED (5) or USER_CANCELED (10).
-                    // This happens automatically on the lock screen.
-                    if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON || errorCode == BiometricPrompt.ERROR_USER_CANCELED) {
-                        sendResponse(approved = false, method = "none")
+                    when (BiometricAuthPolicy.resolveAuthErrorAction(errorCode, hideOverlay)) {
+                        AuthErrorAction.SEND_DENIED -> {
+                            sendResponse(approved = false, method = "none")
+                        }
+                        AuthErrorAction.FINISH_WITHOUT_RESPONSE -> {
+                            if (BiometricAuthPolicy.shouldShowErrorToast(errorCode, hideOverlay) && errString.isNotBlank()) {
+                                Toast.makeText(this@BiometricAuthActivity, errString, Toast.LENGTH_SHORT).show()
+                            }
+                            finish()
+                        }
+                        AuthErrorAction.KEEP_OPEN -> {
+                            // Do not close the visible activity on CANCELED (5) etc.
+                        }
                     }
                 }
 
@@ -200,6 +257,9 @@ class BiometricAuthActivity : AppCompatActivity() {
     }
 
     private fun sendResponse(approved: Boolean, method: String) {
+        if (hasResponded) return
+        hasResponded = true
+
         // Save to history
         val repo = AuthHistoryRepository(this)
         CoroutineScope(Dispatchers.IO).launch {

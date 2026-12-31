@@ -114,6 +114,8 @@
     <string name="settings_bio_desc">Require biometrics when opening the app</string>
     <string name="settings_screenshots_title">Prevent Screenshots</string>
     <string name="settings_screenshots_desc">Block screenshots inside the app (improves privacy)</string>
+    <string name="settings_hide_auth_overlay_title">Hide App Auth Overlay</string>
+    <string name="settings_hide_auth_overlay_desc">Show only the system biometric prompt to avoid overlapping popups</string>
     <string name="settings_timer_title">Scheduled Restart</string>
     <string name="settings_timer_desc" formatted="false">Automatically pause the service at night (default 23:00 to 06:00). Android will choose the optimal time to save battery, but the service is 100% guaranteed to start as soon as you pick up your phone in the morning.</string>
     <string name="settings_timer_start">Turn Off</string>

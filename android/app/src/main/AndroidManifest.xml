@@ -64,6 +64,16 @@
             android:turnScreenOn="true"
             android:theme="@style/Theme.LinuxBiopam" />
 
+        <!-- Translucent Biometric Auth Activity (hides app overlay, shows only system prompt) -->
+        <activity
+            android:name=".ui.TransparentBiometricAuthActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.LinuxBiopam.Translucent" />
+
         <!-- Foreground Service for mDNS discovery + TCP connection -->
         <service
             android:name=".service.PamBioForegroundService"
